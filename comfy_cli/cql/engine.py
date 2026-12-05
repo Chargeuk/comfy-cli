@@ -4260,7 +4260,9 @@ def _load_from_file(path: str) -> dict[str, Any]:
         raise LoadError(f"invalid JSON in {p}: {e}", details={"path": str(p)}) from e
 
 
-def _load_from_target(*, mode: str = "local", host: str | None = None, port: int | None = None) -> dict[str, Any]:
+def _load_from_target(
+    *, mode: str = "local", host: str | None = None, port: int | None = None, node_class: str | None = None
+) -> dict[str, Any]:
     """Fetch /object_info from the resolved target — local or cloud.
 
     Both paths are the same HTTP fetch; only the base URL, path prefix,
@@ -4275,6 +4277,9 @@ def _load_from_target(*, mode: str = "local", host: str | None = None, port: int
 
     target = resolve_target(where=mode, host=host, port=port)
     url = target.url("object_info")
+    if node_class is not None:
+        # A class is a single path segment, even when it contains reserved characters.
+        url += "/" + urllib.parse.quote(node_class, safe="")
 
     # Loopback guard for local targets
     if not target.is_cloud:

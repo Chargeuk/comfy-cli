@@ -164,6 +164,7 @@ def resilient_load_object_info(
     input_path: str | None = None,
     _warn=None,
     on_stale=None,
+    node_class: str | None = None,
 ) -> dict[str, Any]:
     """Fetch ``object_info`` cache-first, with refresh-retry + stale fallback.
 
@@ -219,11 +220,25 @@ def resilient_load_object_info(
         if fresh is not None:
             return fresh
 
+    # A single-node response must never overwrite the full-catalog cache.
+    exact = mode == "local" and node_class is not None
+
+    def fetch():
+        if exact:
+            return _load_from_target(mode=mode, host=host, port=port, node_class=node_class)
+        return _load_from_target(mode=mode, host=host, port=port)
+
+    def cache(data):
+        if not exact:
+            write_object_info_cache(host_key, data)
+
     try:
-        data = _load_from_target(mode=mode, host=host, port=port)
-        write_object_info_cache(host_key, data)
+        data = fetch()
+        cache(data)
         return data
     except LoadError as first_err:
+        if exact and first_err.details.get("status") == 404:
+            return {}
         # (a) Best-effort token refresh, then retry the fetch exactly once.
         # Refresh only helps cloud auth, but it's cheap and a no-op locally.
         # ``force=True``: the fetch already failed (typically HTTP 401), and a
@@ -243,8 +258,8 @@ def resilient_load_object_info(
             pass
 
         try:
-            data = _load_from_target(mode=mode, host=host, port=port)
-            write_object_info_cache(host_key, data)
+            data = fetch()
+            cache(data)
             return data
         except LoadError:
             # Retry failed too — fall through to the cache.

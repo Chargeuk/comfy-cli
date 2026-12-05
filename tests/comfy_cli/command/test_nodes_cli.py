@@ -400,7 +400,7 @@ def captured_target(monkeypatch):
     """Stub the resilient live loader, recording the host/port it was handed."""
     seen: dict[str, Any] = {}
 
-    def _fake_resilient_load(*, mode="local", host=None, port=None, input_path=None, on_stale=None):
+    def _fake_resilient_load(*, mode="local", host=None, port=None, input_path=None, on_stale=None, node_class=None):
         seen.update(mode=mode, host=host, port=port)
         return _fake_object_info()
 
@@ -491,3 +491,67 @@ class TestLocalTargetResolution:
 
         assert result.exit_code == 2
         assert captured_target == {}
+
+
+def test_show_fetches_only_encoded_exact_node(monkeypatch, capsys):
+    import io
+
+    from comfy_cli.cql import engine, loader
+
+    name = "A node/\u00e9?#%"
+    node = _fake_object_info()["KSampler"]
+    requests = []
+    writes = []
+    monkeypatch.delenv("COMFY_OBJECT_INFO_FILE", raising=False)
+    monkeypatch.setattr(nodes_cmd, "_resolved_where", lambda where: "local")
+    monkeypatch.setattr(loader, "write_object_info_cache", lambda *args: writes.append(args))
+
+    def open_request(request, timeout):
+        requests.append(request.full_url)
+        return io.BytesIO(json.dumps({name: node}).encode())
+
+    monkeypatch.setattr(engine._opener, "open", open_request)
+    result = _run(["show", name, "--host", "127.0.0.1", "--port", "8188"], capsys)
+
+    assert result["ok"] is True
+    assert result["data"]["name"] == name
+    assert requests == ["http://127.0.0.1:8188/object_info/A%20node%2F%C3%A9%3F%23%25"]
+    assert writes == []
+
+
+def test_show_exact_miss_does_not_fetch_catalog(monkeypatch, capsys):
+    import io
+
+    from comfy_cli.cql import engine
+
+    requests = []
+    monkeypatch.delenv("COMFY_OBJECT_INFO_FILE", raising=False)
+    monkeypatch.setattr(nodes_cmd, "_resolved_where", lambda where: "local")
+
+    def open_request(request, timeout):
+        requests.append(request.full_url)
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(engine._opener, "open", open_request)
+    result = _run(["show", "Missing", "--host", "127.0.0.1", "--port", "8188"], capsys)
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "node_not_found"
+    assert requests == ["http://127.0.0.1:8188/object_info/Missing"]
+
+
+def test_show_env_dump_takes_precedence_over_exact_route(monkeypatch, tmp_path, capsys):
+    from comfy_cli.cql import engine
+
+    dump = tmp_path / "object_info.json"
+    dump.write_text(json.dumps(_fake_object_info()), encoding="utf-8")
+    monkeypatch.setenv("COMFY_OBJECT_INFO_FILE", str(dump))
+    monkeypatch.setattr(nodes_cmd, "_resolved_where", lambda where: "local")
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("offline dump must not fetch")
+
+    monkeypatch.setattr(engine._opener, "open", unexpected)
+    result = _run(["show", "KSampler"], capsys)
+    assert result["ok"] is True
+    assert result["data"]["name"] == "KSampler"

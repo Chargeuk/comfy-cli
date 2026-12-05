@@ -80,6 +80,7 @@ def _get_graph(
     port: int | None,
     where: str | None = None,
     on_stale=None,
+    node_class: str | None = None,
 ) -> Graph:
     """Load the Graph for ``comfy nodes`` commands.
 
@@ -136,6 +137,7 @@ def _get_graph(
             host=host,
             port=port,
             on_stale=on_stale,
+            node_class=node_class,
         )
         graph = Graph.from_object_info(raw)
         graph._try_default_annotations()
@@ -451,6 +453,7 @@ def show_cmd(
         host,
         port,
         where=where,
+        node_class=name,
         on_stale=lambda key, err: _stale.update(stale=True, source=key, reason=err),
     )
 
