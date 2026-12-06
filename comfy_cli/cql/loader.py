@@ -284,3 +284,28 @@ def resilient_load_object_info(
 
 def _default_warn(message: str) -> None:
     print(message, file=sys.stderr)
+
+
+def load_workflow_object_info(workflow: dict, *, host: str, port: int) -> dict:
+    """Fetch only executable workflow classes, without touching the catalog cache."""
+    from comfy_cli.cql.engine import LoadError, _load_from_target
+    from comfy_cli.workflow_to_api import workflow_node_classes
+
+    result: dict[str, Any] = {}
+    for node_class in workflow_node_classes(workflow):
+        try:
+            response = _load_from_target(mode="local", host=host, port=port, node_class=node_class)
+        except LoadError as exc:
+            if exc.details.get("status") == 404:
+                raise LoadError(
+                    f"Unknown workflow node class {node_class!r} on the server",
+                    details={"node_class": node_class, "status": 404},
+                ) from exc
+            raise
+        if not isinstance(response, dict) or not isinstance(response.get(node_class), dict):
+            raise LoadError(
+                f"Unknown workflow node class {node_class!r}: server returned no schema",
+                details={"node_class": node_class},
+            )
+        result[node_class] = response[node_class]
+    return result

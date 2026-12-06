@@ -2465,9 +2465,15 @@ def validate_api_workflow(
         # retry) > stale cache. A direct load silently dropped the env-pinned
         # offline catalog and every fallback for the one command an agent runs
         # before every submit.
-        from comfy_cli.cql.loader import resilient_load_object_info
+        from comfy_cli.cql._net import is_configured_lan_target
+        from comfy_cli.cql.loader import load_workflow_object_info, resilient_load_object_info
 
-        raw = resilient_load_object_info(mode=mode, host=host, port=port, input_path=input_path)
+        # A configured LAN server may have a catalog too large to fetch whole.
+        # Keep explicit offline catalogs and all other targets on the usual path.
+        if is_local_fetch and not os.environ.get("COMFY_OBJECT_INFO_FILE") and is_configured_lan_target(host, port):
+            raw = load_workflow_object_info(wf_data, host=host, port=port)
+        else:
+            raw = resilient_load_object_info(mode=mode, host=host, port=port, input_path=input_path)
         graph = Graph.from_object_info(raw)
         graph._try_default_annotations()
     except LoadError as e:

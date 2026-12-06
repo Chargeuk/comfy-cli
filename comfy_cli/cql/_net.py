@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 
-__all__ = ["is_loopback_host"]
+__all__ = ["is_configured_lan_target", "is_loopback_host"]
 
 
 def is_loopback_host(hostname: str) -> bool:
@@ -25,4 +26,19 @@ def is_loopback_host(hostname: str) -> bool:
     try:
         return ipaddress.ip_address(h).is_loopback
     except ValueError:
+        return False
+
+
+def is_configured_lan_target(host: str, port: int) -> bool:
+    """Allow only the configured non-loopback host and its effective port."""
+    from comfy_cli.local_address import DEFAULT_PORT, ENV_LOCAL_URL, parse_local_url
+
+    try:
+        configured_host, configured_port = parse_local_url(os.environ.get(ENV_LOCAL_URL, ""))
+        return (
+            not is_loopback_host(host)
+            and host.lower() == configured_host.lower()
+            and port == (configured_port or DEFAULT_PORT)
+        )
+    except (ValueError, AttributeError):
         return False

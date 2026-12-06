@@ -15,7 +15,6 @@ import hashlib as _hashlib
 import json
 import logging
 import math
-import os
 import shlex
 import urllib.error
 import urllib.parse
@@ -4232,7 +4231,7 @@ def _check_autogrow_required(node_id: str, autogrow_ports: dict[str, Port], node
 
 _logger = logging.getLogger(__name__)
 
-_MAX_OBJECT_INFO_BYTES = 64 * 1024 * 1024
+_MAX_OBJECT_INFO_BYTES = 128 * 1024 * 1024
 
 
 _opener = build_http_only_opener(NoRedirectHandler())
@@ -4272,7 +4271,7 @@ def _load_from_target(
     Security:
       - Local: loopback-only except an explicitly configured exact node lookup
       - Cloud: HTTPS enforced by Target + auth headers
-      - Both: bounded read (64 MB), no-redirect policy
+      - Both: bounded read (128 MiB), no-redirect policy
     """
     from comfy_cli.target import resolve_target
 
@@ -4285,21 +4284,12 @@ def _load_from_target(
     # Non-loopback access is an explicit opt-in only for a single node, and
     # must match both parts of the operator's configured address.
     if not target.is_cloud:
-        from comfy_cli.local_address import DEFAULT_PORT, ENV_LOCAL_URL, parse_local_url
+        from comfy_cli.cql._net import is_configured_lan_target
 
         parsed = urllib.parse.urlsplit(url)
         parsed_host = parsed.hostname or ""
         if not is_loopback_host(parsed_host):
-            configured = os.environ.get(ENV_LOCAL_URL, "")
-            try:
-                configured_host, configured_port = parse_local_url(configured)
-                allowed = (
-                    bool(node_class)
-                    and parsed_host == configured_host.lower()
-                    and parsed.port == (configured_port or DEFAULT_PORT)
-                )
-            except ValueError:
-                allowed = False
+            allowed = bool(node_class) and is_configured_lan_target(parsed_host, parsed.port)
             if not allowed:
                 raise LoadError(
                     "Refusing to fetch object_info from a non-loopback host in local mode. "
@@ -4328,7 +4318,7 @@ def _load_from_target(
     except urllib.error.HTTPError as e:
         body = ""
         try:
-            body = e.read().decode("utf-8", errors="replace")[:500]
+            body = e.read(500).decode("utf-8", errors="replace")
         except Exception:
             pass
         hint = "run `comfy cloud login`" if target.is_cloud else "run `comfy launch` first"

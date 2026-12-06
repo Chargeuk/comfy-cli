@@ -223,6 +223,24 @@ def _consent_partner_nodes(
 #   connection_lost              → ws_disconnected             1
 #   execution_interrupted        → cancelled                   130
 #   execution_error              → execution_error             1
+def _load_lan_workflow_info_or_exit(renderer, workflow: dict, host: str, port: int) -> dict:
+    """Require live per-class schemas for an explicitly configured LAN target."""
+    from comfy_cli.cql.engine import LoadError
+    from comfy_cli.cql.loader import load_workflow_object_info
+
+    try:
+        return load_workflow_object_info(workflow, host=host, port=port)
+    except LoadError as exc:
+        renderer.error(
+            code="object_info_unavailable",
+            message=f"Failed to load workflow node schemas: {exc}",
+            hint="check the server and installed node classes",
+            details=exc.details,
+            where="local",
+        )
+        raise typer.Exit(code=1) from exc
+
+
 def execute(
     workflow: str,
     host,
@@ -271,11 +289,19 @@ def execute(
         )
         raise typer.Exit(code=1)
 
+    from comfy_cli.cql._net import is_configured_lan_target
+
+    lan_target = is_configured_lan_target(host, port)
+    lan_object_info: dict | None = None
+
     compose_meta: dict | None = None
     if is_ui:
         if renderer.is_pretty():
             pprint("[yellow]Detected UI-format workflow, converting to API format...[/yellow]")
-        object_info = fetch_object_info(host, port, timeout)
+        if lan_target:
+            object_info = lan_object_info = _load_lan_workflow_info_or_exit(renderer, raw_workflow, host, port)
+        else:
+            object_info = fetch_object_info(host, port, timeout)
         try:
             workflow = convert_ui_to_api(raw_workflow, object_info)
         except WorkflowConversionError as e:
@@ -328,7 +354,14 @@ def execute(
     # so the streamed audit trail advertises the graph we actually submit.
     object_info: dict = {}
     if not print_prompt:
-        object_info = _fetch_object_info(host, port)
+        if lan_target:
+            object_info = (
+                lan_object_info
+                if lan_object_info is not None
+                else _load_lan_workflow_info_or_exit(renderer, workflow, host, port)
+            )
+        else:
+            object_info = _fetch_object_info(host, port)
 
         # Runtime checkpoint resolution for the bundled `--prompt` default: swap
         # the pinned checkpoint for one the local server actually has (or

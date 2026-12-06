@@ -114,6 +114,44 @@ def is_subgraph_uuid(node_type: Any) -> bool:
     return tuple(len(p) for p in parts) == (8, 4, 4, 4, 12)
 
 
+def workflow_node_classes(workflow: dict) -> list[str]:
+    """List executable classes once, following only active subgraph instances."""
+    if is_api_format(workflow):
+        return list(
+            dict.fromkeys(
+                value["class_type"]
+                for value in workflow.values()
+                if isinstance(value, dict) and isinstance(value.get("class_type"), str) and value["class_type"]
+            )
+        )
+
+    definitions = _collect_subgraph_defs(workflow)
+    seen_defs: set[str] = set()
+    classes: dict[str, None] = {}
+    pending = [workflow.get("nodes")]
+    while pending:
+        nodes = pending.pop()
+        if not isinstance(nodes, list):
+            continue
+        for node in nodes:
+            if not isinstance(node, dict) or node.get("mode", 0) in (_MODE_MUTED, _MODE_BYPASS):
+                continue
+            node_type = node.get("type")
+            if not isinstance(node_type, str) or not node_type:
+                continue
+            if node_type in _UI_ONLY_NODE_TYPES or node_type == "LoadImageOutput":
+                continue
+            if node.get("id") in (_SUBGRAPH_INPUT_NODE_ID, _SUBGRAPH_OUTPUT_NODE_ID):
+                continue
+            if is_subgraph_uuid(node_type) and node_type in definitions:
+                if node_type not in seen_defs:
+                    seen_defs.add(node_type)
+                    pending.append(definitions[node_type].get("nodes"))
+                continue
+            classes[node_type] = None
+    return list(classes)
+
+
 def convert_ui_to_api(workflow: dict, object_info: dict) -> dict:
     """Convert a UI-format workflow to API format.
 
