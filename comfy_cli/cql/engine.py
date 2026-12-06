@@ -15,6 +15,7 @@ import hashlib as _hashlib
 import json
 import logging
 import math
+import os
 import shlex
 import urllib.error
 import urllib.parse
@@ -4269,7 +4270,7 @@ def _load_from_target(
     and auth headers differ. The Target abstraction handles all three.
 
     Security:
-      - Local: loopback-only guard (warn on non-loopback)
+      - Local: loopback-only except an explicitly configured exact node lookup
       - Cloud: HTTPS enforced by Target + auth headers
       - Both: bounded read (64 MB), no-redirect policy
     """
@@ -4281,14 +4282,30 @@ def _load_from_target(
         # A class is a single path segment, even when it contains reserved characters.
         url += "/" + urllib.parse.quote(node_class, safe="")
 
-    # Loopback guard for local targets
+    # Non-loopback access is an explicit opt-in only for a single node, and
+    # must match both parts of the operator's configured address.
     if not target.is_cloud:
-        parsed_host = urllib.parse.urlsplit(url).hostname or ""
+        from comfy_cli.local_address import DEFAULT_PORT, ENV_LOCAL_URL, parse_local_url
+
+        parsed = urllib.parse.urlsplit(url)
+        parsed_host = parsed.hostname or ""
         if not is_loopback_host(parsed_host):
-            raise LoadError(
-                f"Refusing to fetch object_info from non-loopback host {parsed_host!r} "
-                f"in local mode (potential SSRF). Use --where cloud for remote targets."
-            )
+            configured = os.environ.get(ENV_LOCAL_URL, "")
+            try:
+                configured_host, configured_port = parse_local_url(configured)
+                allowed = (
+                    bool(node_class)
+                    and parsed_host == configured_host.lower()
+                    and parsed.port == (configured_port or DEFAULT_PORT)
+                )
+            except ValueError:
+                allowed = False
+            if not allowed:
+                raise LoadError(
+                    "Refusing to fetch object_info from a non-loopback host in local mode. "
+                    "For a single node lookup, set COMFY_LOCAL_URL to the exact host and port; "
+                    "full catalog requests require loopback."
+                )
 
     req = urllib.request.Request(url)
     req.add_header("Accept", "application/json")
