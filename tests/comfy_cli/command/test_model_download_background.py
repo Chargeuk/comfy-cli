@@ -4426,7 +4426,8 @@ class TestCancellationReachesTheWorker:
         )
         download_state.write(workspace, state)
 
-        with patch.object(download_state, "is_worker_process", return_value=False):
+        # Without a creation time, a legacy record uses PID liveness alone.
+        with patch("comfy_cli.utils.is_running", return_value=False):
             models.download_cancel(None, download_id=state.id)
 
         assert not part.exists(), "a terminal record's orphaned partial is still the user's disk"
@@ -4515,7 +4516,8 @@ class TestCancelIsolatesSiblingDownloads:
         first status poll persisted reconcile's verdict) and its worker is gone."""
         dest, a, b, a_part, b_part, legacy = self._siblings(workspace, tmp_path, a_status="failed")
 
-        with patch.object(download_state, "is_worker_process", return_value=False):
+        # A is gone and B is live regardless of which test PIDs the OS has allocated.
+        with patch("comfy_cli.utils.is_running", side_effect=lambda pid: pid == b.pid):
             models.download_cancel(None, download_id=a.id)
 
         assert not a_part.exists(), "A's own tagged temp must be reclaimed"
