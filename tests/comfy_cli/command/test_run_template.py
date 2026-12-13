@@ -338,6 +338,89 @@ def test_partner_node_inside_subgraph_definition_is_detected():
     assert templates_cmd._detect_paid_nodes(wf, OBJECT_INFO) == ["FluxProNode"]
 
 
+@pytest.mark.parametrize(("paid", "consented"), [(False, False), (True, False), (True, True)])
+def test_configured_lan_run_template_uses_exact_nested_metadata(
+    app, gallery_file, template_body, server_up, run_spy, monkeypatch, paid, consented
+):
+    from comfy_cli.cql import engine
+
+    host = "192.168.1.77"
+    monkeypatch.setenv("COMFY_LOCAL_URL", f"http://{host}:8188")
+    inner_type = "FluxProNode" if paid else "CLIPTextEncode"
+    definition = "11111111-1111-1111-1111-111111111111"
+    template_body(
+        {
+            "nodes": [{"id": 1, "type": definition, "inputs": [], "outputs": []}],
+            "links": [],
+            "definitions": {
+                "subgraphs": [
+                    {
+                        "id": definition,
+                        "inputs": [],
+                        "outputs": [],
+                        "links": [],
+                        "nodes": [{"id": 2, "type": inner_type, "widgets_values": ["original"]}],
+                    }
+                ]
+            },
+        }
+    )
+    calls = []
+
+    def fetch(*, mode, host, port, node_class):
+        calls.append((mode, host, port, node_class))
+        return {node_class: OBJECT_INFO[node_class]}
+
+    monkeypatch.setattr(engine, "_load_from_target", fetch)
+    _force_json_renderer()
+    args = ["run-template", "--gallery", gallery_file, "image_local_sd"]
+    if not paid:
+        args += ["--param", "1/2.text=edited"]
+    if consented:
+        args += ["--allow-spend"]
+    result = CliRunner().invoke(app, args)
+    assert calls == [("local", host, 8188, inner_type)]
+    if paid and not consented:
+        assert result.exit_code == 1
+        assert _envelope(result.output)["error"]["code"] == "spend_consent_required"
+        assert not run_spy.calls
+    else:
+        assert result.exit_code == 0, result.output
+        call = run_spy.calls[0]
+        assert call["allow_spend"] is consented
+        if consented:
+            assert call["lan_object_info"] == {inner_type: OBJECT_INFO[inner_type]}
+        else:
+            assert "lan_object_info" not in call
+            definitions = call["workflow"]["definitions"]["subgraphs"]
+            assert any(node["widgets_values"] == ["edited"] for sg in definitions for node in sg["nodes"])
+
+
+def test_lan_template_rechecks_paid_status_before_submit(app, gallery_file, template_body, server_up, monkeypatch):
+    from comfy_cli.command import run
+    from comfy_cli.cql import engine
+
+    monkeypatch.setenv("COMFY_LOCAL_URL", "http://192.168.1.77:8188")
+    monkeypatch.setattr(run, "check_comfy_server_running", lambda *args, **kwargs: True)
+    template_body({"1": {"class_type": "NewlyPaidNode", "inputs": {}}})
+    schemas = iter([{"input": {"required": {}}}, {"input": {"required": {}}, "api_node": True}])
+    calls = []
+
+    def fetch(*, mode, host, port, node_class):
+        calls.append(node_class)
+        return {node_class: next(schemas)}
+
+    monkeypatch.setattr(engine, "_load_from_target", fetch)
+    submit = MagicMock()
+    monkeypatch.setattr(run, "WorkflowExecution", submit)
+    _force_json_renderer()
+    result = CliRunner().invoke(app, ["run-template", "--gallery", gallery_file, "image_local_sd"])
+    assert result.exit_code == 1
+    assert _envelope(result.output)["error"]["code"] == "spend_consent_required"
+    assert calls == ["NewlyPaidNode", "NewlyPaidNode"]
+    submit.assert_not_called()
+
+
 def test_allow_spend_unblocks_paid_template(app, gallery_file, template_body, server_up, run_spy):
     _force_json_renderer()
     result = CliRunner().invoke(

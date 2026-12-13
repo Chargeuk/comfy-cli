@@ -29,6 +29,7 @@ from comfy_cli.command import templates as templates_cmd
 from comfy_cli.cql.engine import Graph
 from comfy_cli.model_variants import (
     ModelVariantResolutionError,
+    installed_model_path,
     precision_key,
     precision_sibling,
     resolve_workflow_models,
@@ -69,6 +70,38 @@ def _object_info() -> dict[str, Any]:
 @pytest.fixture
 def graph() -> Graph:
     return Graph.from_object_info(_object_info())
+
+
+@pytest.mark.parametrize(
+    ("value", "options", "expected"),
+    [
+        ("x.safetensors", ["hd/x.safetensors", "x.safetensors"], "x.safetensors"),
+        ("x.safetensors", ["hd/x.safetensors", "hd/x.safetensors"], "hd/x.safetensors"),
+        ("x.safetensors", [r"hd\x.safetensors", "._x.safetensors"], r"hd\x.safetensors"),
+        ("x.safetensors", ["one/x.safetensors", "two/x.safetensors"], None),
+        ("old/x.safetensors", ["new/x.safetensors"], "new/x.safetensors"),
+        ("old/x.safetensors", ["x.safetensors", "one/._x.safetensors"], "x.safetensors"),
+        ("old/x.safetensors", ["x.safetensors", "new/x.safetensors"], None),
+        ("../x.safetensors", ["x.safetensors"], None),
+        ("old/x.safetensors", ["old/x.safetensors", "new/x.safetensors"], "old/x.safetensors"),
+        ("x.safetensors", ["one/X.safetensors", "two/x-fp16.safetensors"], None),
+        (
+            "x.safetensors",
+            [
+                "../x.safetensors",
+                "/one/x.safetensors",
+                "._one/x.safetensors",
+                "C:/one/x.safetensors",
+                "one/./x.safetensors",
+                "one/../x.safetensors",
+            ],
+            None,
+        ),
+        ("._x.safetensors", ["one/._x.safetensors", "._x.safetensors"], None),
+    ],
+)
+def test_installed_model_path_preserves_identity(value, options, expected):
+    assert installed_model_path(value, options) == expected
 
 
 class TestPrecisionSibling:

@@ -4302,7 +4302,7 @@ def _check_autogrow_required(node_id: str, autogrow_ports: dict[str, Port], node
 
 _logger = logging.getLogger(__name__)
 
-_MAX_OBJECT_INFO_BYTES = 64 * 1024 * 1024
+_MAX_OBJECT_INFO_BYTES = 128 * 1024 * 1024
 
 
 _opener = build_http_only_opener(NoRedirectHandler())
@@ -4412,26 +4412,33 @@ def _load_from_file(path: str) -> dict[str, Any]:
         raise LoadError(f"invalid JSON in {p}: {e}", details={"path": str(p)}) from e
 
 
-def _load_from_target(*, mode: str = "local", host: str | None = None, port: int | None = None) -> dict[str, Any]:
+def _load_from_target(
+    *, mode: str = "local", host: str | None = None, port: int | None = None, node_class: str | None = None
+) -> dict[str, Any]:
     """Fetch /object_info from the resolved target — local or cloud.
 
     Both paths are the same HTTP fetch; only the base URL, path prefix,
     and auth headers differ. The Target abstraction handles all three.
 
     Security:
-      - Local: loopback-only guard (warn on non-loopback)
+      - Local: loopback-only except an explicitly configured exact node lookup
       - Cloud: HTTPS enforced by Target + auth headers
-      - Both: bounded read (64 MB), no-redirect policy
+      - Both: bounded read (128 MiB), no-redirect policy
     """
     from comfy_cli.target import resolve_target
 
     target = resolve_target(where=mode, host=host, port=port)
     url = target.url("object_info")
 
-    # Loopback guard for local targets
+    # Non-loopback access is an explicit opt-in only for a single node, and
+    # must match both parts of the operator's configured address.
     if not target.is_cloud:
-        parsed_host = urllib.parse.urlsplit(url).hostname or ""
-        if not is_loopback_host(parsed_host):
+        from comfy_cli.cql._net import is_configured_lan_target
+
+        parsed = urllib.parse.urlsplit(url)
+        parsed_host = parsed.hostname or ""
+        allowed_exact = bool(node_class) and is_configured_lan_target(parsed_host, parsed.port)
+        if not is_loopback_host(parsed_host) and not allowed_exact:
             raise LoadError(
                 f"Refusing to fetch object_info from non-loopback host {parsed_host!r} "
                 f"in local mode (potential SSRF). Use --where cloud for remote targets.",
@@ -4445,12 +4452,21 @@ def _load_from_target(*, mode: str = "local", host: str | None = None, port: int
                 # that fetches from the wrong endpoint, and an unquoted
                 # `<remote>` is parsed by the shell as input redirection.
                 hint=(
-                    "the catalog fetch is loopback-only in local mode; for Comfy Cloud pass "
+                    "the full catalog fetch is loopback-only in local mode; for an exact class lookup, "
+                    "set COMFY_LOCAL_URL to the server host and port. For Comfy Cloud pass "
                     "`--where cloud`, and for a self-hosted remote save its catalog and read the "
                     "file: `curl -fsS --max-filesize 512M 'http://HOST:PORT/object_info' > "
                     "object_info.json`, then pass `--input object_info.json`"
                 ),
             )
+
+    if node_class is not None:
+        # URL quoting leaves dot segments intact. A workflow-supplied class may
+        # never change the endpoint of an exact schema request.
+        if node_class in ("", ".", "..") or not node_class.isprintable():
+            raise LoadError("Invalid class name for an exact object_info request")
+        # A class is a single path segment, even when it contains reserved characters.
+        url += "/" + urllib.parse.quote(node_class, safe="")
 
     req = urllib.request.Request(url)
     req.add_header("Accept", "application/json")
@@ -4474,7 +4490,7 @@ def _load_from_target(*, mode: str = "local", host: str | None = None, port: int
     except urllib.error.HTTPError as e:
         body = ""
         try:
-            body = e.read().decode("utf-8", errors="replace")[:500]
+            body = e.read(500).decode("utf-8", errors="replace")
         except Exception:
             pass
         hint = "run `comfy cloud login`" if target.is_cloud else "run `comfy launch` first"

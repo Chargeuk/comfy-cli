@@ -164,6 +164,7 @@ def resilient_load_object_info(
     input_path: str | None = None,
     _warn=None,
     on_stale=None,
+    node_class: str | None = None,
 ) -> dict[str, Any]:
     """Fetch ``object_info`` cache-first, with refresh-retry + stale fallback.
 
@@ -219,11 +220,25 @@ def resilient_load_object_info(
         if fresh is not None:
             return fresh
 
+    # A single-node response must never overwrite the full-catalog cache.
+    exact = mode == "local" and node_class is not None
+
+    def fetch():
+        if exact:
+            return _load_from_target(mode=mode, host=host, port=port, node_class=node_class)
+        return _load_from_target(mode=mode, host=host, port=port)
+
+    def cache(data):
+        if not exact:
+            write_object_info_cache(host_key, data)
+
     try:
-        data = _load_from_target(mode=mode, host=host, port=port)
-        write_object_info_cache(host_key, data)
+        data = fetch()
+        cache(data)
         return data
     except LoadError as first_err:
+        if exact and first_err.details.get("status") == 404:
+            return {}
         # (a) Best-effort token refresh, then retry the fetch exactly once.
         # Refresh only helps cloud auth, but it's cheap and a no-op locally.
         # ``force=True``: the fetch already failed (typically HTTP 401), and a
@@ -243,8 +258,8 @@ def resilient_load_object_info(
             pass
 
         try:
-            data = _load_from_target(mode=mode, host=host, port=port)
-            write_object_info_cache(host_key, data)
+            data = fetch()
+            cache(data)
             return data
         except LoadError:
             # Retry failed too — fall through to the cache.
@@ -269,3 +284,37 @@ def resilient_load_object_info(
 
 def _default_warn(message: str) -> None:
     print(message, file=sys.stderr)
+
+
+def load_workflow_object_info(workflow: dict, *, host: str, port: int, for_slots: bool = False) -> dict:
+    """Fetch only workflow classes, without touching the full-catalog cache.
+
+    Slot editing also needs dormant nodes. Like the full catalog, it can omit a
+    missing class and still expose the slots of installed classes. Executing and
+    validating a workflow keep the strict metadata requirement.
+    """
+    from comfy_cli.cql.engine import LoadError, _load_from_target
+    from comfy_cli.workflow_to_api import workflow_node_classes
+
+    result: dict[str, Any] = {}
+    for node_class in workflow_node_classes(workflow, for_slots=for_slots):
+        try:
+            response = _load_from_target(mode="local", host=host, port=port, node_class=node_class)
+        except LoadError as exc:
+            if exc.details.get("status") == 404:
+                if for_slots:
+                    continue
+                raise LoadError(
+                    f"Unknown workflow node class {node_class!r} on the server",
+                    details={"node_class": node_class, "status": 404},
+                ) from exc
+            raise
+        if not isinstance(response, dict) or not isinstance(response.get(node_class), dict):
+            if for_slots and response == {}:
+                continue
+            raise LoadError(
+                f"Unknown workflow node class {node_class!r}: server returned no schema",
+                details={"node_class": node_class},
+            )
+        result[node_class] = response[node_class]
+    return result

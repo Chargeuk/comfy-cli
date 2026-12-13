@@ -657,6 +657,37 @@ class TestAgentSeedSweepScenario:
 # nested subgraphs). set-slot / vary must accept those addresses.
 
 
+def test_lan_slot_commands_load_only_nested_classes(tmp_path, capsys, monkeypatch):
+    from comfy_cli.cql import engine
+
+    monkeypatch.setenv("COMFY_WHERE", "local")
+    monkeypatch.setenv("COMFY_LOCAL_URL", "http://192.168.1.77:8188")
+    monkeypatch.delenv("COMFY_OBJECT_INFO_FILE", raising=False)
+    catalog = _subgraph_graph().object_info
+    fetched = []
+
+    def fetch(*, mode, host, port, node_class):
+        assert (mode, host, port) == ("local", "192.168.1.77", 8188)
+        fetched.append(node_class)
+        return {node_class: catalog[node_class]} if node_class in catalog else {}
+
+    monkeypatch.setattr(engine, "_load_from_target", fetch)
+    path = _write_workflow(tmp_path, _subgraph_workflow())
+    original = Path(path).read_bytes()
+    address = "10/3/8.regex_pattern"
+    env = _run(["slots", str(path)], capsys)
+    assert address in {slot["address"] for slot in env["data"]["slots"]}
+    assert fetched.count("RegexReplace") == 1
+    assert len(fetched) == len(set(fetched))
+
+    set_result = _run(["set-slot", str(path), address + "=proof", "--stdout"], capsys)
+    assert set_result["data"]["applied"] == [address]
+    assert set_result["data"]["wrote"] is None
+    vary_result = _run(["vary", str(path), "--slot", address + '=["first","second"]'], capsys)
+    assert vary_result["data"]["count"] == 2
+    assert Path(path).read_bytes() == original
+
+
 def _interior_node(workflow: dict, sg_id: str, inner_id) -> dict:
     sg = next(s for s in workflow["definitions"]["subgraphs"] if s["id"] == sg_id)
     return next(n for n in sg["nodes"] if str(n.get("id")) == str(inner_id))
@@ -955,7 +986,7 @@ class TestVaryDynamicCombo:
 def _stale_get_graph(on_stale_key: str, on_stale_reason: str):
     """Return a _get_graph replacement that fires on_stale and returns a usable Graph."""
 
-    def _patched(input_path, host, port, on_stale=None):
+    def _patched(input_path, host, port, on_stale=None, *, slot_workflow=None):
         if on_stale is not None:
             on_stale(on_stale_key, on_stale_reason)
         return _fake_graph()

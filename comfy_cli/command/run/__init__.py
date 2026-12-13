@@ -223,6 +223,39 @@ def _consent_partner_nodes(
 #   connection_lost              → ws_disconnected             1
 #   execution_interrupted        → cancelled                   130
 #   execution_error              → execution_error             1
+def _load_lan_workflow_info_or_exit(
+    renderer, workflow: dict, host: str, port: int, *, existing: dict | None = None
+) -> dict:
+    """Require live per-class schemas for an explicitly configured LAN target."""
+    if existing is not None:
+        # Conversion and template consent already checked the same classes.
+        return existing
+    from comfy_cli.cql.engine import LoadError
+    from comfy_cli.cql.loader import load_workflow_object_info
+
+    try:
+        return load_workflow_object_info(workflow, host=host, port=port)
+    except LoadError as exc:
+        renderer.error(
+            code="object_info_unavailable",
+            message=f"Failed to load workflow node schemas: {exc}",
+            hint="check the server and installed node classes",
+            details=exc.details,
+            where="local",
+        )
+        raise typer.Exit(code=1) from exc
+
+
+def _resolve_local_model_paths(renderer, workflow: dict, object_info: dict) -> None:
+    if not object_info:
+        return
+    from comfy_cli.cql.engine import Graph
+    from comfy_cli.model_variants import resolve_api_model_paths
+
+    for finding in resolve_api_model_paths(workflow, Graph.from_object_info(object_info)):
+        renderer.warn(finding["message"])
+
+
 def execute(
     workflow: str,
     host,
@@ -239,6 +272,7 @@ def execute(
     allow_spend: bool = False,
     output_node_ids: list[str] | None = None,
     client_id: str | None = None,
+    lan_object_info: dict | None = None,
 ):
     # `0.0.0.0` is a wildcard bind, not a connect address. macOS / Windows
     # clients can't reach it; on Linux it happens to resolve to a loopback.
@@ -271,11 +305,20 @@ def execute(
         )
         raise typer.Exit(code=1)
 
+    from comfy_cli.cql._net import is_configured_lan_target
+
+    lan_target = is_configured_lan_target(host, port)
+
     compose_meta: dict | None = None
     if is_ui:
         if renderer.is_pretty():
             pprint("[yellow]Detected UI-format workflow, converting to API format...[/yellow]")
-        object_info = fetch_object_info(host, port, timeout)
+        if lan_target:
+            object_info = lan_object_info = _load_lan_workflow_info_or_exit(
+                renderer, raw_workflow, host, port, existing=lan_object_info
+            )
+        else:
+            object_info = fetch_object_info(host, port, timeout)
         try:
             workflow = convert_ui_to_api(raw_workflow, object_info)
         except WorkflowConversionError as e:
@@ -328,7 +371,10 @@ def execute(
     # so the streamed audit trail advertises the graph we actually submit.
     object_info: dict = {}
     if not print_prompt:
-        object_info = _fetch_object_info(host, port)
+        if lan_target:
+            object_info = _load_lan_workflow_info_or_exit(renderer, workflow, host, port, existing=lan_object_info)
+        else:
+            object_info = _fetch_object_info(host, port)
 
         # Runtime checkpoint resolution for the bundled `--prompt` default: swap
         # the pinned checkpoint for one the local server actually has (or
@@ -337,6 +383,8 @@ def execute(
         # preflight reject it).
         if preloaded is not None and workflow_name == "default_text2img" and not checkpoint_user_set:
             _resolve_default_checkpoint_or_exit(renderer, workflow, object_info, where="local")
+
+        _resolve_local_model_paths(renderer, workflow, object_info)
 
     # Stream mode: emit the workflow graph so agents have a complete audit
     # trail of what the CLI is about to submit (no-op otherwise).

@@ -50,7 +50,7 @@ def _static_partner_class_types() -> frozenset[str]:
 # Cap on what we'll pull off the wire for /object_info, success or error. A
 # real schema dump is a few MiB at most; the bound is there so a wedged or
 # hostile server can't stream us out of memory.
-_MAX_OBJECT_INFO_BYTES = 64 * 1024 * 1024
+_MAX_OBJECT_INFO_BYTES = 128 * 1024 * 1024
 
 
 def fetch_object_info(host, port, timeout):

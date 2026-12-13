@@ -640,6 +640,17 @@ class TestSpecialNodes:
 
 
 class TestSchemaAwareBehavior:
+    def test_model_filenames_keep_their_case_through_conversion(self):
+        schema = {
+            "TestLoader": {
+                "input": {"required": {"model_name": [["Model.safetensors"]]}},
+                "output_node": True,
+            }
+        }
+        workflow = {"nodes": [_node(1, "TestLoader", widgets=["model.safetensors"])], "links": []}
+        result = convert_ui_to_api(workflow, schema)
+        assert result["1"]["inputs"]["model_name"] == "model.safetensors"
+
     def test_combo_value_normalized_case_insensitively(self, object_info):
         workflow = {
             "nodes": [

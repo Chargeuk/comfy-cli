@@ -36,6 +36,7 @@ from comfy_cli.cql.engine import (
     _dynamic_group_row_count,
     _is_dynamic_combo_type,
     _parse_morphism,
+    _subgraph_defs_by_id,
     _SubgraphDefs,
     _validate_dynamic_group_layout,
     _validate_dynamic_group_schema,
@@ -113,6 +114,50 @@ def is_subgraph_uuid(node_type: Any) -> bool:
     if len(parts) != 5:
         return False
     return tuple(len(p) for p in parts) == (8, 4, 4, 4, 12)
+
+
+def workflow_node_classes(workflow: dict, *, for_slots: bool = False) -> list[str]:
+    """List classes once, following the subgraph instances reachable from the canvas."""
+    if is_api_format(workflow):
+        return list(
+            dict.fromkeys(
+                value["class_type"]
+                for value in workflow.values()
+                if isinstance(value, dict) and isinstance(value.get("class_type"), str) and value["class_type"]
+            )
+        )
+
+    # Slot editing also supports legacy instances addressed by an unambiguous
+    # definition name. Use the same index as its editor to keep lookup aligned.
+    definitions = _subgraph_defs_by_id(workflow) if for_slots else _collect_subgraph_defs(workflow)
+    seen_defs: set[int] = set()
+    classes: dict[str, None] = {}
+    pending = [workflow.get("nodes")]
+    while pending:
+        nodes = pending.pop()
+        if not isinstance(nodes, list):
+            continue
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            # Dormant nodes still expose editable widgets on a saved canvas.
+            if not for_slots and node.get("mode", 0) in (_MODE_MUTED, _MODE_BYPASS):
+                continue
+            node_type = node.get("type")
+            if not isinstance(node_type, str) or not node_type:
+                continue
+            if node_type in _UI_ONLY_NODE_TYPES or (not for_slots and node_type == "LoadImageOutput"):
+                continue
+            if node.get("id") in (_SUBGRAPH_INPUT_NODE_ID, _SUBGRAPH_OUTPUT_NODE_ID):
+                continue
+            definition = definitions.get(node_type) if for_slots or is_subgraph_uuid(node_type) else None
+            if definition is not None:
+                if id(definition) not in seen_defs:
+                    seen_defs.add(id(definition))
+                    pending.append(definition.get("nodes"))
+                continue
+            classes[node_type] = None
+    return list(classes)
 
 
 def convert_ui_to_api(workflow: dict, object_info: dict, *, report_widget_disagreements: bool = True) -> dict:
@@ -3161,6 +3206,8 @@ def _extract_default(input_spec: Any) -> Any:
 def _normalize_combo_values(schema: dict | None, inputs: dict[str, Any]) -> None:
     if not schema:
         return
+    from comfy_cli.model_variants import MODEL_FILE
+
     input_def = _schema_input_def(schema)
     for section in ("required", "optional"):
         section_def = input_def.get(section) or {}
@@ -3170,7 +3217,9 @@ def _normalize_combo_values(schema: dict | None, inputs: dict[str, Any]) -> None
             if input_name not in inputs:
                 continue
             value = inputs[input_name]
-            if not isinstance(value, str):
+            # Case-insensitive labels are useful for modes and samplers. A
+            # model filename instead denotes a file and must retain its identity.
+            if not isinstance(value, str) or MODEL_FILE.search(value):
                 continue
             if not isinstance(input_spec, (list, tuple)) or not input_spec:
                 continue

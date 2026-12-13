@@ -21,6 +21,7 @@ Slot addresses follow CQL's format: ``<instance_id>.<input_name>``. Run
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import unicodedata
@@ -88,7 +89,15 @@ def _load_workflow_or_fail(renderer, path: str) -> tuple[Path, dict[str, Any]]:
     return p, data
 
 
-def _get_graph(input_path: str | None, host: str | None, port: int | None, on_stale=None, where: str | None = None):
+def _get_graph(
+    input_path: str | None,
+    host: str | None,
+    port: int | None,
+    on_stale=None,
+    where: str | None = None,
+    *,
+    slot_workflow: dict | None = None,
+):
     """Build a Graph from the resolved object_info source.
 
     The live (non-``--input``) fetch goes through ``resilient_load_object_info``,
@@ -123,14 +132,21 @@ def _get_graph(input_path: str | None, host: str | None, port: int | None, on_st
         # from its own `_get_graph`. The `where_invalid` raised just above stays
         # `where: null`: it *is* the failed decision.
         renderer.where = mode
-        from comfy_cli.cql.loader import resilient_load_object_info
+        from comfy_cli.cql._net import is_configured_lan_target
+        from comfy_cli.cql.loader import load_workflow_object_info, resilient_load_object_info
+        from comfy_cli.local_address import resolve_local_host_port
 
-        raw = resilient_load_object_info(
-            mode=mode,
-            host=host,
-            port=port,
-            on_stale=on_stale,
-        )
+        # Only the configured LAN target may serve exact-class metadata. Keep
+        # offline catalogs and the regular local/cloud loaders on their existing paths.
+        lan_address = None
+        if slot_workflow is not None and mode == "local" and not os.environ.get("COMFY_OBJECT_INFO_FILE"):
+            resolved_host, resolved_port = resolve_local_host_port(host, port)
+            if is_configured_lan_target(resolved_host, resolved_port):
+                lan_address = (resolved_host, resolved_port)
+        if lan_address and slot_workflow is not None:
+            raw = load_workflow_object_info(slot_workflow, host=lan_address[0], port=lan_address[1], for_slots=True)
+        else:
+            raw = resilient_load_object_info(mode=mode, host=host, port=port, on_stale=on_stale)
         graph = Graph.from_object_info(raw)
         graph._try_default_annotations()
         return graph
@@ -151,8 +167,6 @@ def _atomic_write_text(path: Path, content: str) -> None:
     reworked those paths, which took the definition with it, but the CRDT edit
     commands in ``workflow_edit`` still write drafts through it.
     """
-    import os
-
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
     try:
         tmp.write_text(content, encoding="utf-8")
@@ -227,7 +241,11 @@ def slots_cmd(
     p, workflow = _load_workflow_or_fail(renderer, file)
     _stale: dict = {}
     graph = _get_graph(
-        input_path, host, port, on_stale=lambda key, err: _stale.update(stale=True, source=key, reason=err)
+        input_path,
+        host,
+        port,
+        on_stale=lambda key, err: _stale.update(stale=True, source=key, reason=err),
+        slot_workflow=workflow,
     )
 
     template_id = template_id or p.stem
@@ -395,7 +413,11 @@ def set_slot_cmd(
     p, workflow = _load_workflow_or_fail(renderer, file)
     _stale: dict = {}
     graph = _get_graph(
-        input_path, host, port, on_stale=lambda key, err: _stale.update(stale=True, source=key, reason=err)
+        input_path,
+        host,
+        port,
+        on_stale=lambda key, err: _stale.update(stale=True, source=key, reason=err),
+        slot_workflow=workflow,
     )
 
     overrides_dict: dict[str, Any] = {}
@@ -499,7 +521,11 @@ def vary_cmd(
     p, workflow = _load_workflow_or_fail(renderer, file)
     _stale: dict = {}
     graph = _get_graph(
-        input_path, host, port, on_stale=lambda key, err: _stale.update(stale=True, source=key, reason=err)
+        input_path,
+        host,
+        port,
+        on_stale=lambda key, err: _stale.update(stale=True, source=key, reason=err),
+        slot_workflow=workflow,
     )
 
     # Parse each --slot ADDR='[a,b,c]'. Each value must be a JSON list.
@@ -2795,9 +2821,15 @@ def validate_api_workflow(
         # retry) > stale cache. A direct load silently dropped the env-pinned
         # offline catalog and every fallback for the one command an agent runs
         # before every submit.
-        from comfy_cli.cql.loader import resilient_load_object_info
+        from comfy_cli.cql._net import is_configured_lan_target
+        from comfy_cli.cql.loader import load_workflow_object_info, resilient_load_object_info
 
-        raw = resilient_load_object_info(mode=mode, host=host, port=port, input_path=input_path)
+        # A configured LAN server may have a catalog too large to fetch whole.
+        # Keep explicit offline catalogs and all other targets on the usual path.
+        if is_local_fetch and not os.environ.get("COMFY_OBJECT_INFO_FILE") and is_configured_lan_target(host, port):
+            raw = load_workflow_object_info(wf_data, host=host, port=port)
+        else:
+            raw = resilient_load_object_info(mode=mode, host=host, port=port, input_path=input_path)
         graph = Graph.from_object_info(raw)
         graph._try_default_annotations()
     except LoadError as e:
@@ -2861,9 +2893,14 @@ def validate_api_workflow(
         converted_from_ui = True
 
     from comfy_cli.cql.engine import full_enum_options
+    from comfy_cli.model_variants import resolve_api_model_paths
 
+    # Validate the same loader values local run would submit. wf_data is only an
+    # in-memory prompt, so resolving a folder-relative path never edits the file.
+    resolved_models = resolve_api_model_paths(wf_data, graph) if mode == "local" else []
     with full_enum_options(full_options):
         result = graph.validate_workflow(wf_data)
+    result["warnings"].extend(resolved_models)
 
     # When the caller handed us a CANVAS graph, they have never seen the
     # flattened ids the lowering mints for subgraph interiors (`57:3`) — their
