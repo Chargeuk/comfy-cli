@@ -35,6 +35,9 @@ def is_configured_lan_target(host: str, port: int) -> bool:
 
     try:
         configured_host, configured_port = parse_local_url(os.environ.get(ENV_LOCAL_URL, ""))
+        # Run and validate pass bracketed IPv6 literals for HTTP URL construction.
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
         return (
             not is_loopback_host(host)
             and host.lower() == configured_host.lower()

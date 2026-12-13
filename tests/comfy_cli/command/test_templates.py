@@ -690,12 +690,6 @@ def test_collect_models_dedupes_by_directory_and_name():
     assert {(r["directory"], r["name"]) for r in reqs} == {("checkpoints", "m.ckpt"), ("loras", "m.ckpt")}
 
 
-def test_basename_handles_subfoldered_listings():
-    assert templates_cmd._basename("sdxl/model.safetensors") == "model.safetensors"
-    assert templates_cmd._basename("model.safetensors") == "model.safetensors"
-    assert templates_cmd._basename("a/b/c/model.safetensors") == "model.safetensors"
-
-
 def test_collect_node_class_types_includes_subgraph_interior():
     types = templates_cmd._collect_node_class_types(_SUBGRAPH_WF)
     # Top-level instance UUID + the interior loader class.
@@ -868,6 +862,25 @@ def test_check_basename_match_against_subfoldered_listing(gallery_file, tmp_path
     assert env["data"]["models"]["present"] == ["v1-5-pruned-emaonly.safetensors"]
 
 
+def test_check_does_not_count_an_ambiguous_filename_as_present(gallery_file, tmp_path, monkeypatch):
+    _force_json_renderer()
+    _no_local_server(monkeypatch)
+    _stub_template_workflow_fetch(monkeypatch, json.dumps(_TOP_LEVEL_WF).encode())
+    _stub_folder_listing(
+        monkeypatch,
+        {
+            "checkpoints": [
+                "first/v1-5-pruned-emaonly.safetensors",
+                "second/v1-5-pruned-emaonly.safetensors",
+                "second/._v1-5-pruned-emaonly.safetensors",
+            ]
+        },
+    )
+    result = _run_check(gallery_file, "image_z_image", tmp_path, monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert _envelope(result.output)["data"]["verdict"] == "missing-models"
+
+
 @pytest.mark.parametrize(
     "exc, code", [("url_error", "server_not_running"), (ResponseTooLarge("too big"), "model_listing_too_large")]
 )
@@ -961,9 +974,16 @@ def test_as_str_list_coerces_scalar_and_junk():
     assert templates_cmd._as_str_list(42) == []
 
 
-def test_check_present_when_required_name_carries_subfolder(gallery_file, tmp_path, monkeypatch):
-    # A model ref whose OWN name carries a subfolder (SDXL/model.safetensors) must
-    # still match a basename folder listing — both sides get normalized.
+@pytest.mark.parametrize(
+    ("installed", "verdict"),
+    [
+        (["SDXL/model.safetensors", "other/model.safetensors"], "runnable"),
+        (["model.safetensors", "other/._model.safetensors"], "runnable"),
+        (["model.safetensors", "other/model.safetensors"], "missing-models"),
+    ],
+)
+def test_check_matches_exact_or_unambiguous_model_paths(gallery_file, tmp_path, monkeypatch, installed, verdict):
+    # Exact referenced paths win. A stale directory can be repaired only when one safe filename matches.
     _force_json_renderer()
     _no_local_server(monkeypatch)
     wf = {
@@ -976,12 +996,12 @@ def test_check_present_when_required_name_carries_subfolder(gallery_file, tmp_pa
         ]
     }
     _stub_template_workflow_fetch(monkeypatch, json.dumps(wf).encode())
-    _stub_folder_listing(monkeypatch, {"checkpoints": ["model.safetensors"]})
+    _stub_folder_listing(monkeypatch, {"checkpoints": installed})
 
     result = _run_check(gallery_file, "image_z_image", tmp_path, monkeypatch)
     assert result.exit_code == 0, result.output
     env = _envelope(result.output)
-    assert env["data"]["verdict"] == "runnable"
+    assert env["data"]["verdict"] == verdict
 
 
 def test_check_api_source_stays_index_when_object_info_finds_nothing(gallery_file, tmp_path, monkeypatch):

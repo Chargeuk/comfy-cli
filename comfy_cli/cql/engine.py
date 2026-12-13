@@ -4278,6 +4278,10 @@ def _load_from_target(
     target = resolve_target(where=mode, host=host, port=port)
     url = target.url("object_info")
     if node_class is not None:
+        # URL quoting leaves dot segments intact. A workflow-supplied class may
+        # never change the endpoint of an exact schema request.
+        if node_class in ("", ".", "..") or not node_class.isprintable():
+            raise LoadError("Invalid class name for an exact object_info request")
         # A class is a single path segment, even when it contains reserved characters.
         url += "/" + urllib.parse.quote(node_class, safe="")
 

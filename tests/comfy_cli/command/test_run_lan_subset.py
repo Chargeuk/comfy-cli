@@ -41,6 +41,9 @@ def test_exact_target_is_non_loopback_and_requires_matching_effective_port(monke
     assert not is_configured_lan_target("other.lan", 8188)
     monkeypatch.setenv("COMFY_LOCAL_URL", "http://localhost:8188")
     assert not is_configured_lan_target("localhost", 8188)
+    monkeypatch.setenv("COMFY_LOCAL_URL", "http://[fd00::12]:8188")
+    assert is_configured_lan_target("[fd00::12]", 8188)
+    assert not is_configured_lan_target("[fd00::13]", 8188)
 
 
 def test_api_subset_deduplicates_and_discards_unrequested_keys(configured, monkeypatch):
@@ -73,6 +76,28 @@ def test_editor_active_subgraphs_only_and_cycle_safe(configured, monkeypatch):
     }
     assert load_workflow_object_info(workflow, host=HOST, port=8188) == {"A": {}, "B": {}}
     assert calls == [f"http://{HOST}:8188/object_info/A", f"http://{HOST}:8188/object_info/B"]
+
+
+def test_slots_include_dormant_and_legacy_named_subgraphs(configured, monkeypatch):
+    calls = _server(monkeypatch, {"Dormant": {}})
+    workflow = {
+        "nodes": [{"id": 1, "type": "Old Subgraph", "mode": 2}],
+        "links": [],
+        "definitions": {
+            "subgraphs": [
+                {
+                    "id": SUBGRAPH,
+                    "name": "Old Subgraph",
+                    "nodes": [
+                        {"id": 2, "type": "Dormant", "mode": 4},
+                        {"id": 3, "type": "Missing"},
+                    ],
+                }
+            ]
+        },
+    }
+    assert load_workflow_object_info(workflow, host=HOST, port=8188, for_slots=True) == {"Dormant": {}}
+    assert [url.rsplit("/", 1)[-1] for url in calls] == ["Dormant", "Missing"]
 
 
 def test_unknown_class_fails_closed(configured, monkeypatch):
@@ -111,6 +136,48 @@ def test_editor_schema_reused_for_preflight(configured, monkeypatch):
         execute("", HOST, 8188, preloaded=(workflow, "test", True, True))
     submit.assert_not_called()
     assert calls == [f"http://{HOST}:8188/object_info/Paid"]
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+@pytest.mark.parametrize("requested", ["vae.safetensors", "old/vae.safetensors"])
+def test_run_normalizes_only_a_unique_installed_model_path(configured, monkeypatch, tmp_path, ambiguous, requested):
+    options = ["models-x/vae.safetensors", "models-x/._vae.safetensors", "../vae.safetensors"]
+    if ambiguous:
+        options += ["models-y/vae.safetensors"]
+    calls = _server(
+        monkeypatch,
+        {
+            "VAELoader": {"input": {"required": {"vae_name": [options]}}, "output": ["VAE"]},
+            "VAEOutput": {"input": {"required": {"vae": ["VAE"]}}, "output_node": True},
+        },
+    )
+    workflow = {
+        "1": {"class_type": "VAELoader", "inputs": {"vae_name": requested}},
+        "2": {"class_type": "VAEOutput", "inputs": {"vae": ["1", 0]}},
+    }
+    path = tmp_path / "workflow.json"
+    original = json.dumps(workflow)
+    path.write_text(original)
+    submit = MagicMock(side_effect=RuntimeError("mock submit"))
+    monkeypatch.setattr("comfy_cli.command.run.WorkflowExecution", submit)
+    if ambiguous:
+        with pytest.raises(typer.Exit):
+            execute(str(path), HOST, 8188)
+        submit.assert_not_called()
+    else:
+        with pytest.raises(RuntimeError, match="mock submit"):
+            execute(str(path), HOST, 8188)
+        assert submit.call_args.args[0]["1"]["inputs"]["vae_name"] == "models-x/vae.safetensors"
+    assert [url.rsplit("/", 1)[-1] for url in calls] == ["VAELoader", "VAEOutput"]
+    assert path.read_text() == original
+
+
+@pytest.mark.parametrize("node_class", [".", ".."])
+def test_workflow_class_cannot_change_the_exact_lookup_endpoint(configured, monkeypatch, node_class):
+    calls = _server(monkeypatch, {})
+    with pytest.raises(engine.LoadError, match="Invalid class name"):
+        load_workflow_object_info({"1": {"class_type": node_class}}, host=HOST, port=8188)
+    assert not calls
 
 
 def test_both_schema_caps_are_128_mib():

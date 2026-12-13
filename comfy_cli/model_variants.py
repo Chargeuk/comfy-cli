@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from comfy_cli.cql.engine import _validate_dynamic_group_layout
@@ -100,6 +101,75 @@ def precision_key(name: str) -> tuple[str, str, str] | None:
     return parsed[0] if parsed else None
 
 
+def _safe_model_path(value: str) -> tuple[str, ...] | None:
+    # Model options are server-relative names, possibly with Windows separators.
+    # A protected path or a macOS AppleDouble entry cannot be an alias target.
+    if not value.isprintable() or ":" in value:
+        return None
+    parts = tuple(value.replace("\\", "/").split("/"))
+    if any(part in ("", ".", "..") or part.startswith("._") for part in parts):
+        return None
+    return parts
+
+
+def installed_model_path(value: str, options: Iterable[Any]) -> str | None:
+    """Return the exact installed path, or the unique safe path with the same filename."""
+    parts = _safe_model_path(value)
+    if parts is None:
+        return None
+    candidates: set[str] = set()
+    for option in options:
+        if not isinstance(option, str):
+            continue
+        if option == value:
+            return value
+        # The template's old directory and the server's current directory
+        # may differ. Only an identical filename can stand in for a stale path.
+        relative = _safe_model_path(option)
+        if relative and relative[-1] == parts[-1]:
+            candidates.add(option)
+    return candidates.pop() if len(candidates) == 1 else None
+
+
+def resolve_api_model_paths(workflow: dict, graph) -> list[dict]:
+    """Resolve installed model paths in an in-memory prompt, using its actual loader options."""
+    resolved = []
+    for node_id, node in workflow.items():
+        if not isinstance(node, dict):
+            continue
+        class_type, inputs = node.get("class_type"), node.get("inputs")
+        if not isinstance(class_type, str) or not isinstance(inputs, dict):
+            continue
+        morphism = graph.node(class_type)
+        if morphism is None:
+            continue
+        for port in morphism.inputs:
+            value = inputs.get(port.name)
+            if (
+                port.type != "COMBO"
+                or not port.enum_values
+                or port.is_upload_backed
+                or not isinstance(value, str)
+                or not MODEL_FILE.search(value)
+            ):
+                continue
+            installed = installed_model_path(value, port.enum_values)
+            if installed is None or installed == value:
+                continue
+            inputs[port.name] = installed
+            resolved.append(
+                {
+                    "code": "normalized_value",
+                    "node_id": node_id,
+                    "field": f"{node_id}.{class_type}.{port.name}",
+                    "from": value,
+                    "to": installed,
+                    "message": f"Using {installed!r} for {value!r}, the same filename in the server's model folder",
+                }
+            )
+    return resolved
+
+
 def precision_sibling(value: Any, options: list[Any]) -> str | None:
     """The ONE option that is ``value`` in another precision, else ``None``.
 
@@ -109,9 +179,9 @@ def precision_sibling(value: Any, options: list[Any]) -> str | None:
     carry a DIFFERENT precision tag: a name that differs only in case or
     separators is another file, not another precision.
     """
-    if not isinstance(value, str):
+    if not isinstance(value, str) or _safe_model_path(value) is None:
         return None
-    strs = [o for o in options if isinstance(o, str)]
+    strs = [o for o in options if isinstance(o, str) and _safe_model_path(o) is not None]
     if value in strs:
         return None
     parsed = _parse(value)
@@ -211,7 +281,11 @@ def _resolve_workflow_models(workflow: dict, graph) -> tuple[list[dict], list[di
             where = {"node_id": node.get("id"), "class_type": node.get("type"), "field": field}
             if sg_id is not None:
                 where["subgraph"] = sg_id
-            sibling = precision_sibling(value, list(port.enum_values))
+            sibling = installed_model_path(value, port.enum_values)
+            reason = "the same filename in the server's model folder"
+            if sibling is None:
+                sibling = precision_sibling(value, list(port.enum_values))
+                reason = "the same model in another precision"
             if sibling is None:
                 closest = port.suggest_combo(value)
                 unavailable.append(
@@ -235,8 +309,7 @@ def _resolve_workflow_models(workflow: dict, graph) -> tuple[list[dict], list[di
                     **where,
                     "from": value,
                     "to": sibling,
-                    "message": f"{value!r} is not installed on this server; using {sibling!r}, "
-                    "the same model in another precision",
+                    "message": f"{value!r} is not installed at that path; using {sibling!r}, {reason}",
                 }
             )
     if renamed:

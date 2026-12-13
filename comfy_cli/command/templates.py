@@ -1011,9 +1011,9 @@ def _resolve_template_models(wf: Any, input_path: str | None) -> dict[str, Any]:
     """Check a fetched template's model files against an OFFLINE catalog.
 
     Only with ``--input`` or ``COMFY_OBJECT_INFO_FILE``: a plain fetch stays
-    one network read. A file the catalog lacks becomes its unique
-    same-model, other-precision sibling (``model_substitutions``); one with no
-    such sibling is reported with its closest options (``unavailable_models``)
+    one network read. Prefer a unique installed path to the exact filename,
+    then retain the existing same-model precision check (``model_substitutions``).
+    A file with no match is reported with its closest options (``unavailable_models``)
     so the caller knows before ``validate`` does. A catalog that fails to load
     is reported, never fatal: the fetch itself succeeded.
     """
@@ -1534,14 +1534,6 @@ def _collect_node_class_types(wf: dict[str, Any]) -> list[str]:
     return out
 
 
-def _basename(path: str) -> str:
-    """Last path segment of a folder-relative listing entry. Model folder
-    listings return paths that may include subdirectories (``sdxl/model.safetensors``)
-    and always use ``/`` on the wire; also tolerate a stray backslash defensively.
-    """
-    return path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-
-
 def _list_local_folder(target, folder: str) -> list[str] | None:
     """List file paths in ``/models/<folder>`` on the local server.
 
@@ -1690,7 +1682,7 @@ def _match_local_models(
     required: list[dict[str, str]], listings: dict[str, list[str] | None]
 ) -> tuple[list[str], list[dict[str, str]], list[str]]:
     """Split ``required`` into ``(present, missing, warnings)`` against the local
-    server's model folders, matching by basename.
+    server's model folders, using the same exact path rule as local runs.
 
     ``listings`` caches each folder's listing by directory, so a caller checking
     several templates lists a shared folder once.
@@ -1702,6 +1694,7 @@ def _match_local_models(
         return present, missing, warnings
 
     from comfy_cli.command.models.search import _is_walkable_folder_name
+    from comfy_cli.model_variants import installed_model_path
     from comfy_cli.target import resolve_target
 
     target = resolve_target(where="local")
@@ -1736,11 +1729,7 @@ def _match_local_models(
 
     for req in required:
         listing = listings.get(req["directory"])
-        # Normalize BOTH sides: a model ref may itself carry a subfolder
-        # (e.g. ``SDXL/model.safetensors``, as ComfyUI loader widgets emit),
-        # so compare basenames on the required side too.
-        req_base = _basename(req["name"])
-        if listing and any(_basename(entry) == req_base for entry in listing):
+        if listing and installed_model_path(req["name"], listing) is not None:
             present.append(req["name"])
         else:
             missing.append(dict(req))
@@ -1940,6 +1929,7 @@ def _check_template(
     present: list[str] = []
     missing: list[dict[str, str]] = []
     from comfy_cli.command.models.search import _is_walkable_folder_name
+    from comfy_cli.model_variants import installed_model_path
 
     warned_dirs: set[str] = set()
     for req in required:
@@ -1962,9 +1952,7 @@ def _check_template(
                 warned_dirs.add(directory)
             missing.append(dict(req))
             continue
-        # Normalize BOTH sides: a model ref may itself carry a subfolder.
-        req_base = _basename(req["name"])
-        if any(_basename(entry) == req_base for entry in listing):
+        if installed_model_path(req["name"], listing) is not None:
             present.append(req["name"])
         else:
             missing.append(dict(req))
@@ -2148,7 +2136,7 @@ def check_cmd(
         api_source = "index"
 
     # 5. Installed intersection: list each distinct folder once on the local server
-    #    and match required files by basename.
+    #    and match required files by exact installed path or unique filename.
     try:
         present, missing, warnings = _match_local_models(required, {})
     except TemplateCheckError as e:
@@ -2489,6 +2477,7 @@ def run_template_cmd(
     import tempfile
 
     from comfy_cli.command import run as run_module
+    from comfy_cli.cql._net import is_configured_lan_target
     from comfy_cli.env_checker import check_comfy_server_running
 
     renderer = get_renderer()
@@ -2561,6 +2550,10 @@ def run_template_cmd(
         )
         raise typer.Exit(code=1) from e
 
+    if not isinstance(workflow, dict):
+        renderer.error(code="template_workflow_invalid_json", message=f"workflow for {name!r} is not a JSON object")
+        raise typer.Exit(code=1)
+
     # -- Resolve host/port through the shared resolver, exactly like `comfy
     # run`'s local branch (cmdline.py). This validates the host (rejecting
     # URL-injection characters), brackets IPv6 literals, and honors
@@ -2591,10 +2584,13 @@ def run_template_cmd(
         )
         raise typer.Exit(code=1)
 
-    # object_info powers both slot filling and paid-node detection. Fail-open
-    # ({}) keeps template runs working against bare servers — the gallery-index
-    # signals below still gate paid templates in that case.
-    object_info = run_module._fetch_object_info(host, port)
+    # The exact-class catalog covers nested inputs and paid-node detection on
+    # the configured LAN target. Require it before handing off consent to run.
+    lan_target = is_configured_lan_target(host, port)
+    if lan_target:
+        object_info = run_module._load_lan_workflow_info_or_exit(renderer, workflow, host, port)
+    else:
+        object_info = run_module._fetch_object_info(host, port)
 
     # -- Fill parameterized inputs via the CQL slot engine.
     if overrides:
@@ -2669,6 +2665,7 @@ def run_template_cmd(
             # execute(). run-template's gate is strictly stronger — it
             # also inspects gallery signals — and has already run.
             allow_spend=True,
+            **({"lan_object_info": object_info} if lan_target else {}),
         )
     finally:
         try:

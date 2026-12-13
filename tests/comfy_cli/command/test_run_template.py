@@ -338,6 +338,57 @@ def test_partner_node_inside_subgraph_definition_is_detected():
     assert templates_cmd._detect_paid_nodes(wf, OBJECT_INFO) == ["FluxProNode"]
 
 
+@pytest.mark.parametrize("paid", [False, True])
+def test_configured_lan_run_template_uses_exact_nested_metadata(
+    app, gallery_file, template_body, server_up, run_spy, monkeypatch, paid
+):
+    from comfy_cli.cql import engine
+
+    host = "192.168.1.77"
+    monkeypatch.setenv("COMFY_LOCAL_URL", f"http://{host}:8188")
+    inner_type = "FluxProNode" if paid else "CLIPTextEncode"
+    definition = "11111111-1111-1111-1111-111111111111"
+    template_body(
+        {
+            "nodes": [{"id": 1, "type": definition, "inputs": [], "outputs": []}],
+            "links": [],
+            "definitions": {
+                "subgraphs": [
+                    {
+                        "id": definition,
+                        "inputs": [],
+                        "outputs": [],
+                        "links": [],
+                        "nodes": [{"id": 2, "type": inner_type, "widgets_values": ["original"]}],
+                    }
+                ]
+            },
+        }
+    )
+    calls = []
+
+    def fetch(*, mode, host, port, node_class):
+        calls.append((mode, host, port, node_class))
+        return {node_class: OBJECT_INFO[node_class]}
+
+    monkeypatch.setattr(engine, "_load_from_target", fetch)
+    _force_json_renderer()
+    args = ["run-template", "--gallery", gallery_file, "image_local_sd"]
+    if not paid:
+        args += ["--param", "1/2.text=edited"]
+    result = CliRunner().invoke(app, args)
+    assert calls == [("local", host, 8188, inner_type)]
+    if paid:
+        assert result.exit_code == 1
+        assert _envelope(result.output)["error"]["code"] == "spend_consent_required"
+        assert not run_spy.calls
+    else:
+        assert result.exit_code == 0, result.output
+        assert run_spy.calls[0]["lan_object_info"] == {inner_type: OBJECT_INFO[inner_type]}
+        definitions = run_spy.calls[0]["workflow"]["definitions"]["subgraphs"]
+        assert any(node["widgets_values"] == ["edited"] for sg in definitions for node in sg["nodes"])
+
+
 def test_allow_spend_unblocks_paid_template(app, gallery_file, template_body, server_up, run_spy):
     _force_json_renderer()
     result = CliRunner().invoke(
