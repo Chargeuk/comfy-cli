@@ -1,7 +1,7 @@
 """A ``cql_no_graph`` envelope names the cause it actually hit.
 
 ``_load_from_target`` has two failure modes that a generic hint actively
-misdirects: the 64 MiB fetch cap and the local-mode loopback guard. Both used
+misdirects: the 128 MiB fetch cap and the local-mode loopback guard. Both used
 to render ``details["hint"]``'s fallback — "pass --input <path>, or start the
 server with ``comfy launch``" — which tells someone whose server is already up
 to start one. ``comfy-mcp`` issue #252 is that report: every ``nodes`` verb
@@ -67,7 +67,7 @@ def test_oversize_catalog_hint_names_the_cap_and_not_comfy_launch(monkeypatch: p
     err = _error_block(["--json", "nodes", "ls", "--where", "local"])
 
     assert err["code"] == "cql_no_graph"
-    assert "64 MiB fetch cap" in err["hint"]
+    assert "128 MiB fetch cap" in err["hint"]
     assert "--input object_info.json" in err["hint"]
     # The whole point of the report: the server was up. The hint may name
     # `comfy launch` only to rule it out, never as the step to take.
