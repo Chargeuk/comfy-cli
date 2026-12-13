@@ -7,7 +7,7 @@ import typer
 
 from comfy_cli.command.run import execute, preflight
 from comfy_cli.cql import engine
-from comfy_cli.cql._net import is_configured_lan_target
+from comfy_cli.cql._net import is_configured_lan_target, uses_exact_workflow_schemas
 from comfy_cli.cql.loader import load_workflow_object_info
 
 HOST = "192.168.1.12"
@@ -44,6 +44,32 @@ def test_exact_target_is_non_loopback_and_requires_matching_effective_port(monke
     monkeypatch.setenv("COMFY_LOCAL_URL", "http://[fd00::12]:8188")
     assert is_configured_lan_target("[fd00::12]", 8188)
     assert not is_configured_lan_target("[fd00::13]", 8188)
+
+
+@pytest.mark.parametrize(
+    ("opt_in", "url", "host", "port", "expected"),
+    [
+        ("1", "http://127.0.0.1:19268", "127.0.0.1", 19268, True),
+        ("1", "http://[::1]:19268", "[::1]", 19268, True),
+        ("0", "http://127.0.0.1:19268", "127.0.0.1", 19268, False),
+        (None, "http://127.0.0.1:19268", "127.0.0.1", 19268, False),
+        ("1", "http://127.0.0.1:19268", "127.0.0.1", 8188, False),
+        ("1", "http://127.0.0.1:19268", "localhost", 19268, False),
+        ("1", "http://127.0.0.1", "127.0.0.1", 8188, False),
+        ("1", "http://127.0.0.1:invalid", "127.0.0.1", 19268, False),
+        ("1", None, "127.0.0.1", 8188, False),
+    ],
+)
+def test_exact_relay_requires_opt_in_and_matching_explicit_authority(monkeypatch, opt_in, url, host, port, expected):
+    monkeypatch.delenv("COMFY_OBJECT_INFO_FILE", raising=False)
+    for name, value in [("COMFY_EXACT_WORKFLOW_SCHEMAS", opt_in), ("COMFY_LOCAL_URL", url)]:
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    assert uses_exact_workflow_schemas(host, port) is expected
+    assert not is_configured_lan_target(host, port)
 
 
 def test_api_subset_deduplicates_and_discards_unrequested_keys(configured, monkeypatch):
@@ -115,15 +141,19 @@ def test_api_print_prompt_does_not_fetch(configured, monkeypatch):
     assert calls == []
 
 
-def test_paid_api_node_requires_consent(configured, monkeypatch):
+@pytest.mark.parametrize("host", [HOST, "127.0.0.1"])
+def test_paid_api_node_requires_consent(configured, monkeypatch, host):
+    monkeypatch.setenv("COMFY_LOCAL_URL", f"http://{host}:8188")
+    monkeypatch.setenv("COMFY_EXACT_WORKFLOW_SCHEMAS", "1")
+    monkeypatch.delenv("COMFY_OBJECT_INFO_FILE", raising=False)
     calls = _server(monkeypatch, {"Paid": {"api_node": True}})
     monkeypatch.setattr("comfy_cli.command.run.sys.stdin.isatty", lambda: False)
     submit = MagicMock()
     monkeypatch.setattr("comfy_cli.command.run.WorkflowExecution", submit)
     with pytest.raises(typer.Exit):
-        execute("", HOST, 8188, preloaded=({"1": {"class_type": "Paid", "inputs": {}}}, "test", False, True))
+        execute("", host, 8188, preloaded=({"1": {"class_type": "Paid", "inputs": {}}}, "test", False, True))
     submit.assert_not_called()
-    assert calls == [f"http://{HOST}:8188/object_info/Paid"]
+    assert calls == [f"http://{host}:8188/object_info/Paid"]
 
 
 def test_editor_schema_reused_for_preflight(configured, monkeypatch):

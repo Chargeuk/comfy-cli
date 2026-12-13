@@ -223,10 +223,10 @@ def _consent_partner_nodes(
 #   connection_lost              → ws_disconnected             1
 #   execution_interrupted        → cancelled                   130
 #   execution_error              → execution_error             1
-def _load_lan_workflow_info_or_exit(
+def _load_exact_workflow_info_or_exit(
     renderer, workflow: dict, host: str, port: int, *, existing: dict | None = None
 ) -> dict:
-    """Require live per-class schemas for an explicitly configured LAN target."""
+    """Require live per-class schemas for a target using exact workflow metadata."""
     if existing is not None:
         # Conversion and template consent already checked the same classes.
         return existing
@@ -305,16 +305,16 @@ def execute(
         )
         raise typer.Exit(code=1)
 
-    from comfy_cli.cql._net import is_configured_lan_target
+    from comfy_cli.cql._net import uses_exact_workflow_schemas
 
-    lan_target = is_configured_lan_target(host, port)
+    exact_schemas = uses_exact_workflow_schemas(host, port)
 
     compose_meta: dict | None = None
     if is_ui:
         if renderer.is_pretty():
             pprint("[yellow]Detected UI-format workflow, converting to API format...[/yellow]")
-        if lan_target:
-            object_info = lan_object_info = _load_lan_workflow_info_or_exit(
+        if exact_schemas:
+            object_info = lan_object_info = _load_exact_workflow_info_or_exit(
                 renderer, raw_workflow, host, port, existing=lan_object_info
             )
         else:
@@ -371,8 +371,8 @@ def execute(
     # so the streamed audit trail advertises the graph we actually submit.
     object_info: dict = {}
     if not print_prompt:
-        if lan_target:
-            object_info = _load_lan_workflow_info_or_exit(renderer, workflow, host, port, existing=lan_object_info)
+        if exact_schemas:
+            object_info = _load_exact_workflow_info_or_exit(renderer, workflow, host, port, existing=lan_object_info)
         else:
             object_info = _fetch_object_info(host, port)
 

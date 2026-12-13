@@ -338,13 +338,15 @@ def test_partner_node_inside_subgraph_definition_is_detected():
     assert templates_cmd._detect_paid_nodes(wf, OBJECT_INFO) == ["FluxProNode"]
 
 
+@pytest.mark.parametrize("host", ["192.168.1.77", "127.0.0.1"])
 @pytest.mark.parametrize(("paid", "consented"), [(False, False), (True, False), (True, True)])
-def test_configured_lan_run_template_uses_exact_nested_metadata(
-    app, gallery_file, template_body, server_up, run_spy, monkeypatch, paid, consented
+def test_configured_target_run_template_uses_exact_nested_metadata(
+    app, gallery_file, template_body, server_up, run_spy, monkeypatch, paid, consented, host
 ):
     from comfy_cli.cql import engine
 
-    host = "192.168.1.77"
+    monkeypatch.delenv("COMFY_OBJECT_INFO_FILE", raising=False)
+    monkeypatch.setenv("COMFY_EXACT_WORKFLOW_SCHEMAS", "1")
     monkeypatch.setenv("COMFY_LOCAL_URL", f"http://{host}:8188")
     inner_type = "FluxProNode" if paid else "CLIPTextEncode"
     definition = "11111111-1111-1111-1111-111111111111"

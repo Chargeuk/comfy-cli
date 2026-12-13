@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 
-__all__ = ["is_configured_lan_target", "is_loopback_host"]
+__all__ = ["is_configured_lan_target", "is_loopback_host", "uses_exact_workflow_schemas"]
 
 
 def is_loopback_host(hostname: str) -> bool:
@@ -45,3 +45,25 @@ def is_configured_lan_target(host: str, port: int) -> bool:
         )
     except (ValueError, AttributeError):
         return False
+
+
+def uses_exact_workflow_schemas(host: str, port: int) -> bool:
+    """Select per-class workflow metadata for the configured LAN or opted-in relay."""
+    if is_configured_lan_target(host, port):
+        return True
+    if os.environ.get("COMFY_EXACT_WORKFLOW_SCHEMAS") != "1" or os.environ.get("COMFY_OBJECT_INFO_FILE"):
+        return False
+
+    from comfy_cli.local_address import ENV_LOCAL_URL, parse_local_url
+
+    # A relay on loopback can front a large remote catalog. Require the exact
+    # configured loopback authority so other local servers keep their usual loader.
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not is_loopback_host(host):
+        return False
+    try:
+        configured_host, configured_port = parse_local_url(os.environ.get(ENV_LOCAL_URL, ""))
+    except ValueError:
+        return False
+    return host.lower() == configured_host.lower() and port == configured_port

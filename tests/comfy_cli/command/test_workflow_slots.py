@@ -657,17 +657,19 @@ class TestAgentSeedSweepScenario:
 # nested subgraphs). set-slot / vary must accept those addresses.
 
 
-def test_lan_slot_commands_load_only_nested_classes(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("target", ["192.168.1.77", "127.0.0.1"])
+def test_slot_commands_load_only_nested_classes(tmp_path, capsys, monkeypatch, target):
     from comfy_cli.cql import engine
 
     monkeypatch.setenv("COMFY_WHERE", "local")
-    monkeypatch.setenv("COMFY_LOCAL_URL", "http://192.168.1.77:8188")
+    monkeypatch.setenv("COMFY_LOCAL_URL", f"http://{target}:8188")
+    monkeypatch.setenv("COMFY_EXACT_WORKFLOW_SCHEMAS", "1")
     monkeypatch.delenv("COMFY_OBJECT_INFO_FILE", raising=False)
     catalog = _subgraph_graph().object_info
     fetched = []
 
     def fetch(*, mode, host, port, node_class):
-        assert (mode, host, port) == ("local", "192.168.1.77", 8188)
+        assert (mode, host, port) == ("local", target, 8188)
         fetched.append(node_class)
         return {node_class: catalog[node_class]} if node_class in catalog else {}
 

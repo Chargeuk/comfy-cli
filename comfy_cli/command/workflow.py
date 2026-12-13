@@ -132,19 +132,19 @@ def _get_graph(
         # from its own `_get_graph`. The `where_invalid` raised just above stays
         # `where: null`: it *is* the failed decision.
         renderer.where = mode
-        from comfy_cli.cql._net import is_configured_lan_target
+        from comfy_cli.cql._net import uses_exact_workflow_schemas
         from comfy_cli.cql.loader import load_workflow_object_info, resilient_load_object_info
         from comfy_cli.local_address import resolve_local_host_port
 
-        # Only the configured LAN target may serve exact-class metadata. Keep
-        # offline catalogs and the regular local/cloud loaders on their existing paths.
-        lan_address = None
+        # Keep offline catalogs and default local/cloud loaders on their existing
+        # paths. A configured relay can opt into exact-class workflow metadata.
+        exact_address = None
         if slot_workflow is not None and mode == "local" and not os.environ.get("COMFY_OBJECT_INFO_FILE"):
             resolved_host, resolved_port = resolve_local_host_port(host, port)
-            if is_configured_lan_target(resolved_host, resolved_port):
-                lan_address = (resolved_host, resolved_port)
-        if lan_address and slot_workflow is not None:
-            raw = load_workflow_object_info(slot_workflow, host=lan_address[0], port=lan_address[1], for_slots=True)
+            if uses_exact_workflow_schemas(resolved_host, resolved_port):
+                exact_address = (resolved_host, resolved_port)
+        if exact_address and slot_workflow is not None:
+            raw = load_workflow_object_info(slot_workflow, host=exact_address[0], port=exact_address[1], for_slots=True)
         else:
             raw = resilient_load_object_info(mode=mode, host=host, port=port, on_stale=on_stale)
         graph = Graph.from_object_info(raw)
@@ -2821,12 +2821,12 @@ def validate_api_workflow(
         # retry) > stale cache. A direct load silently dropped the env-pinned
         # offline catalog and every fallback for the one command an agent runs
         # before every submit.
-        from comfy_cli.cql._net import is_configured_lan_target
+        from comfy_cli.cql._net import uses_exact_workflow_schemas
         from comfy_cli.cql.loader import load_workflow_object_info, resilient_load_object_info
 
-        # A configured LAN server may have a catalog too large to fetch whole.
+        # The configured LAN server or relay may have a catalog too large to fetch whole.
         # Keep explicit offline catalogs and all other targets on the usual path.
-        if is_local_fetch and not os.environ.get("COMFY_OBJECT_INFO_FILE") and is_configured_lan_target(host, port):
+        if is_local_fetch and not os.environ.get("COMFY_OBJECT_INFO_FILE") and uses_exact_workflow_schemas(host, port):
             raw = load_workflow_object_info(wf_data, host=host, port=port)
         else:
             raw = resilient_load_object_info(mode=mode, host=host, port=port, input_path=input_path)

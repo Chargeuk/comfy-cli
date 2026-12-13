@@ -28,34 +28,34 @@ def reset_renderer():
     reset_renderer_for_testing()
 
 
+@pytest.mark.parametrize("host", [HOST, "127.0.0.1"])
 @pytest.mark.parametrize(
     ("workflow_factory", "catalog_factory", "is_ui"),
     [(_valid_workflow, _object_info, False), (_sd15_ui, _ui_object_info, True)],
 )
-def test_configured_lan_loads_only_workflow_classes(
-    tmp_path, capsys, monkeypatch, workflow_factory, catalog_factory, is_ui
+def test_configured_target_loads_only_workflow_classes(
+    tmp_path, capsys, monkeypatch, workflow_factory, catalog_factory, is_ui, host
 ):
     monkeypatch.delenv("COMFY_OBJECT_INFO_FILE", raising=False)
+    monkeypatch.setenv("COMFY_EXACT_WORKFLOW_SCHEMAS", "1")
+    monkeypatch.setenv("COMFY_LOCAL_URL", f"http://{host}:{PORT}")
     wf = workflow_factory()
     path = _write(tmp_path, "workflow.json", wf)
-    matching = Mock(return_value=True)
     subset = Mock(return_value=catalog_factory())
     full = Mock(side_effect=AssertionError("full catalog must not be fetched"))
-    monkeypatch.setattr(_net, "is_configured_lan_target", matching)
     monkeypatch.setattr(loader, "load_workflow_object_info", subset)
     monkeypatch.setattr(loader, "resilient_load_object_info", full)
 
     code, envelope, _ = _run(
         workflow_cmd.app,
-        ["validate", "--workflow", path, "--where", "local", "--host", HOST, "--port", str(PORT)],
+        ["validate", "--workflow", path, "--where", "local", "--host", host, "--port", str(PORT)],
         capsys,
     )
 
     assert code == 0
     assert envelope["data"]["valid"] is True
     assert bool(envelope["data"].get("converted_from_ui")) is is_ui
-    matching.assert_called_once_with(HOST, PORT)
-    subset.assert_called_once_with(wf, host=HOST, port=PORT)
+    subset.assert_called_once_with(wf, host=host, port=PORT)
     full.assert_not_called()
 
 

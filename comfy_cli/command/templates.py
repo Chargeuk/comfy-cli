@@ -2480,7 +2480,7 @@ def run_template_cmd(
     import tempfile
 
     from comfy_cli.command import run as run_module
-    from comfy_cli.cql._net import is_configured_lan_target
+    from comfy_cli.cql._net import uses_exact_workflow_schemas
     from comfy_cli.env_checker import check_comfy_server_running
 
     renderer = get_renderer()
@@ -2588,10 +2588,10 @@ def run_template_cmd(
         raise typer.Exit(code=1)
 
     # The exact-class catalog covers nested inputs and paid-node detection on
-    # the configured LAN target. Require it before handing off consent to run.
-    lan_target = is_configured_lan_target(host, port)
-    if lan_target:
-        object_info = run_module._load_lan_workflow_info_or_exit(renderer, workflow, host, port)
+    # the configured LAN or relay target. Check it before handing off consent to run.
+    exact_schemas = uses_exact_workflow_schemas(host, port)
+    if exact_schemas:
+        object_info = run_module._load_exact_workflow_info_or_exit(renderer, workflow, host, port)
     else:
         object_info = run_module._fetch_object_info(host, port)
 
@@ -2666,7 +2666,7 @@ def run_template_cmd(
             # Reuse the exact schemas after explicit consent. With no consent,
             # let execute fetch again so a class newly marked paid cannot run.
             allow_spend=consented,
-            **({"lan_object_info": object_info} if lan_target and consented else {}),
+            **({"lan_object_info": object_info} if exact_schemas and consented else {}),
         )
     finally:
         try:
